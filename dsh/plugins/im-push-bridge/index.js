@@ -6,9 +6,7 @@ try {
   Config = z.object({
     path: z.string().default('/api/dsh-im-push'),
     secret: z.string().default('').role('secret').volatile(),
-    chatKey: z.string().default('').volatile(),
-    match: z.string().default('').volatile(),
-    allowRemote: z.boolean().default(false).volatile(),
+    allowRemote: z.boolean().default(false),
     maxBodyBytes: z.number().default(64 * 1024),
   })
 } catch {
@@ -24,8 +22,6 @@ const MAX_TEXT_CHARS = 4000
 const DEFAULTS = Object.freeze({
   path: '/api/dsh-im-push',
   secret: '',
-  chatKey: '',
-  match: '',
   allowRemote: false,
   maxBodyBytes: 64 * 1024,
 })
@@ -131,29 +127,33 @@ async function dshImTargets(host) {
   return { bots: bots ?? [], targets, failures }
 }
 
-/** Resolve one delivery target from `chatKey` (`targetId` or `botId/targetId`) or `match`. */
-async function resolveDshImTarget(host, config) {
+/** Read the requested destination from one send payload: `target` (optionally `botId/targetId`) and `bot`. */
+function requestedTarget(payload) {
+  const bot = typeof payload?.bot === 'string' ? payload.bot.trim() : ''
+  let target = typeof payload?.target === 'string' ? payload.target.trim() : ''
+  let botId = bot
+  if (botId === '' && target.includes('/')) {
+    const [head, ...rest] = target.split('/')
+    botId = head
+    target = rest.join('/')
+  }
+  return { bot: botId === '' ? undefined : botId, target: target === '' ? undefined : target }
+}
+
+/** Resolve the one delivery target the request asks for; without an explicit target only a unique one is used. */
+async function resolveDshImTarget(host, wanted) {
   const { targets } = await dshImTargets(host)
   let candidates = targets
-  if (config.chatKey) {
-    candidates = targets.filter(target => target.targetId === config.chatKey
-      || targetLabel(target.botId, target) === config.chatKey)
-  } else if (config.match) {
-    candidates = targets.filter(target => [
-      target.targetId,
-      target.name,
-      target.kind,
-      target.route?.chatId,
-      target.route?.conversationId,
-    ].some(value => typeof value === 'string' && value.includes(config.match)))
-  }
+  if (wanted.bot) candidates = candidates.filter(target => target.botId === wanted.bot)
+  if (wanted.target) candidates = candidates.filter(target => target.targetId === wanted.target)
   if (candidates.length === 1) return candidates[0]
 
   const error = new Error(candidates.length
-    ? 'Multiple targets match; set config.chatKey to one of the candidates.'
-    : 'No target found; message the bot once, or set config.chatKey.')
+    ? 'Multiple targets match; pass bot and target explicitly.'
+    : 'No target found; call GET /chats for the available targets.')
   error.code = candidates.length ? 'chat-ambiguous' : 'chat-unresolved'
-  error.candidates = candidates.map(target => targetLabel(target.botId, target))
+  error.status = wanted.target !== undefined && candidates.length === 0 ? 404 : 409
+  error.candidates = (candidates.length ? candidates : targets).map(target => targetLabel(target.botId, target))
   throw error
 }
 
@@ -168,8 +168,6 @@ export function apply(ctx, config = {}) {
   const read = () => ({
     path: fieldValue(config.path, DEFAULTS.path),
     secret: fieldValue(config.secret, DEFAULTS.secret),
-    chatKey: fieldValue(config.chatKey, DEFAULTS.chatKey),
-    match: fieldValue(config.match, DEFAULTS.match),
     allowRemote: fieldValue(config.allowRemote, DEFAULTS.allowRemote),
     maxBodyBytes: fieldValue(config.maxBodyBytes, DEFAULTS.maxBodyBytes),
   })
@@ -234,9 +232,9 @@ export function apply(ctx, config = {}) {
 
     let target
     try {
-      target = await resolveDshImTarget(host, settings)
+      target = await resolveDshImTarget(host, requestedTarget(payload))
     } catch (error) {
-      json(response, 409, {
+      json(response, error.status ?? 409, {
         error: { code: error.code, message: error.message, candidates: error.candidates ?? [] },
       })
       return
@@ -288,8 +286,6 @@ export function apply(ctx, config = {}) {
       return
     }
     json(response, 200, {
-      configuredChat: settings.chatKey || null,
-      match: settings.match || null,
       bots: listed.bots,
       targets: listed.targets.map(target => ({
         botId: target.botId,

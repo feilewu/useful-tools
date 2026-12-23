@@ -86,18 +86,24 @@ function response() {
   assert.deepEqual(sent.at(-1), { botId: 'wx_test', targetId: 'p2p:test', text: 'hello' })
 }
 
-// 3. explicit chatKey wins
+// 3. the request target selects one of several targets
 {
-  const { routes, sent } = harness({ secret: SECRET, chatKey: 'wx_test/p2p:fixed' }, {
+  const { routes, sent } = harness({ secret: SECRET }, {
     listTargets: async () => [
       { targetId: 'p2p:test', kind: 'user', route: {} },
       { targetId: 'p2p:fixed', kind: 'user', route: {} },
     ],
   })
+  const route = routes.get('/api/dsh-im-push/send')
   const res = response()
-  await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hi' })), res)
+  await route.handler(request('POST', JSON.stringify({ text: 'hi', target: 'p2p:fixed' })), res)
   assert.equal(res.status, 200)
   assert.equal(sent.at(-1).targetId, 'p2p:fixed')
+
+  const qualified = response()
+  await route.handler(request('POST', JSON.stringify({ text: 'hi', target: 'wx_test/p2p:test' })), qualified)
+  assert.equal(qualified.status, 200)
+  assert.equal(sent.at(-1).targetId, 'p2p:test')
 }
 
 // 4. invalid input
@@ -149,7 +155,7 @@ function response() {
   }
 }
 
-// 8. ambiguous targets are refused, match narrows, chatKey selects
+// 8. ambiguous targets are refused and the request target selects one
 {
   const targets = [
     { targetId: 'p2p:a', kind: 'user', route: {} },
@@ -162,11 +168,17 @@ function response() {
   assert.equal(refused.body.error.code, 'chat-ambiguous')
   assert.deepEqual(refused.body.error.candidates.sort(), ['wx_test/p2p:a', 'wx_test/p2p:b'])
 
-  const narrowed = harness({ secret: SECRET, match: 'b' }, { listTargets: async () => targets })
+  const narrowed = harness({ secret: SECRET }, { listTargets: async () => targets })
   const res = response()
-  await narrowed.routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
+  await narrowed.routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello', target: 'p2p:b' })), res)
   assert.equal(res.status, 200)
   assert.equal(narrowed.sent.at(-1).targetId, 'p2p:b')
+
+  const unknown = response()
+  await narrowed.routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello', target: 'p2p:missing' })), unknown)
+  assert.equal(unknown.status, 404)
+  assert.equal(unknown.body.error.code, 'chat-unresolved')
+  assert.deepEqual(unknown.body.error.candidates.sort(), ['wx_test/p2p:a', 'wx_test/p2p:b'])
 }
 
 // 9. the delivery error code becomes the HTTP status

@@ -12,14 +12,8 @@ window.__ModuleLoader__.load({
       hint: 'The HTTP endpoints answer 503 until a shared secret of at least 16 characters is set.',
       secret: 'Shared secret',
       secretPlaceholder: 'At least 16 characters',
-      secretHint: 'Leave blank to keep the stored secret. It is write-only: the page never receives it.',
+      secretHint: 'Write-only: the page never receives the stored secret. Leave blank and save to keep it.',
       secretClear: 'Clear secret',
-      chatKey: 'Chat key',
-      chatKeyHint: 'targetId or botId/targetId. Leave blank to resolve the target from the IM delivery targets.',
-      match: 'Chat match',
-      matchHint: 'Substring that narrows the candidate targets when no chat key is set.',
-      allowRemote: 'Allow non-loopback callers',
-      allowRemoteHint: 'Behind a reverse proxy every request looks loopback, so the secret is the real gate.',
       save: 'Save',
       saving: 'Saving…',
       saved: 'Saved',
@@ -35,14 +29,8 @@ window.__ModuleLoader__.load({
       hint: '设置至少 16 个字符的共享密钥后，HTTP 接口才可用；否则返回 503。',
       secret: '共享密钥',
       secretPlaceholder: '至少 16 个字符',
-      secretHint: '留空表示保留已保存的密钥。密钥只写不读：页面永远不会收到它。',
+      secretHint: '只写字段：页面不会收到已保存的密钥。留空保存表示保持原值。',
       secretClear: '清除密钥',
-      chatKey: 'Chat key',
-      chatKeyHint: 'targetId 或 botId/targetId；留空时从 IM 投递目标里自动解析。',
-      match: 'Chat 匹配',
-      matchHint: '未设置 chatKey 时，用该子串筛选候选 target。',
-      allowRemote: '允许非回环来源',
-      allowRemoteHint: '经反向代理时所有请求都显示为回环地址，因此密钥才是真正的门禁。',
       save: '保存',
       saving: '保存中…',
       saved: '已保存',
@@ -85,40 +73,19 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function field(label, hint, control) {
-      return h('div', { style: { display: 'grid', gap: 4 } },
-        h('label', { style: { display: 'grid', gap: 4, fontSize: 13 } },
-          h('span', { style: { fontWeight: 500 } }, label),
-          control,
-        ),
-        hint === undefined ? null : h('span', { style: { fontSize: 12, opacity: 0.65 } }, hint),
-      )
-    }
-
     function ImPushBridgeConfig(props) {
       const { view, form, t } = props
       const state = form === undefined ? undefined : form.state
-      const value = state === undefined || state.value === undefined ? {} : state.value
       const [secret, setSecret] = React.useState('')
-      const [chatKey, setChatKey] = React.useState(value.chatKey ?? '')
-      const [match, setMatch] = React.useState(value.match ?? '')
-      const [allowRemote, setAllowRemote] = React.useState(value.allowRemote === true)
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
-
-      const revision = state === undefined ? undefined : state.revision
-      React.useEffect(() => {
-        setChatKey(value.chatKey ?? '')
-        setMatch(value.match ?? '')
-        setAllowRemote(value.allowRemote === true)
-      }, [revision])
 
       if (view === 'summary') return h('span', null, t('summary'))
       if (form === undefined) return h('p', { style: { margin: 0, opacity: 0.75 } }, t('unavailable'))
       if (state.status === 'loading') return h('p', { style: { margin: 0, opacity: 0.75 } }, t('loading'))
       if (state.status === 'unavailable') return h('p', { style: { margin: 0, opacity: 0.75 } }, t('unavailable'))
 
-      const secretInvalid = secret !== '' && secret.length < 16
+      const invalid = secret.length < 16
       const disabled = busy || state.writable === false
       const run = async ops => {
         setBusy(true)
@@ -133,59 +100,36 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
-      const save = () => {
-        const ops = []
-        if (secret !== '') ops.push({ op: 'set', path: ['secret'], value: secret })
-        ops.push({ op: 'set', path: ['chatKey'], value: chatKey })
-        ops.push({ op: 'set', path: ['match'], value: match })
-        ops.push({ op: 'set', path: ['allowRemote'], value: allowRemote })
-        return run(ops)
-      }
 
       return h('div', { style: { display: 'grid', gap: 14, maxWidth: 560 } },
         h('p', { style: { margin: 0, fontSize: 13, opacity: 0.75 } }, t('hint')),
-        field(t('secret'), t('secretHint'),
-          h('input', {
-            type: 'password',
-            autoComplete: 'new-password',
-            value: secret,
-            placeholder: t('secretPlaceholder'),
-            disabled,
-            onChange: event => setSecret(event.target.value),
-            style: inputStyle,
-          })),
-        field(t('chatKey'), t('chatKeyHint'),
-          h('input', {
-            type: 'text',
-            value: chatKey,
-            disabled,
-            onChange: event => setChatKey(event.target.value),
-            style: inputStyle,
-          })),
-        field(t('match'), t('matchHint'),
-          h('input', {
-            type: 'text',
-            value: match,
-            disabled,
-            onChange: event => setMatch(event.target.value),
-            style: inputStyle,
-          })),
         h('div', { style: { display: 'grid', gap: 4 } },
-          h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 } },
+          h('label', { style: { display: 'grid', gap: 4, fontSize: 13 } },
+            h('span', { style: { fontWeight: 500 } }, t('secret')),
             h('input', {
-              type: 'checkbox',
-              checked: allowRemote,
+              type: 'password',
+              autoComplete: 'new-password',
+              value: secret,
+              placeholder: t('secretPlaceholder'),
               disabled,
-              onChange: event => setAllowRemote(event.target.checked),
+              onChange: event => setSecret(event.target.value),
+              style: inputStyle,
             }),
-            t('allowRemote'),
           ),
-          h('span', { style: { fontSize: 12, opacity: 0.65 } }, t('allowRemoteHint')),
+          h('span', { style: { fontSize: 12, opacity: 0.65 } }, t('secretHint')),
         ),
         state.writable === false ? h('p', { style: { margin: 0, fontSize: 12, opacity: 0.75 } }, t('readOnly')) : null,
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-          button({ onClick: save, disabled: disabled || secretInvalid, children: busy ? t('saving') : t('save') }),
-          button({ onClick: () => run([{ op: 'unset', path: ['secret'] }]), disabled, children: t('secretClear') }),
+          button({
+            onClick: () => run([{ op: 'set', path: ['secret'], value: secret }]),
+            disabled: disabled || invalid,
+            children: busy ? t('saving') : t('save'),
+          }),
+          button({
+            onClick: () => run([{ op: 'unset', path: ['secret'] }]),
+            disabled,
+            children: t('secretClear'),
+          }),
           notice === null ? null : h('span', { role: 'status', style: { fontSize: 12, opacity: 0.8 } }, notice),
         ),
       )
