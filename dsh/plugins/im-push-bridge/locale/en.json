@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "IM push bridge",
+    "description": "Exposes a local HTTP endpoint that pushes text into an admitted DSH-IM chat. Requires the DSH IM plugin.",
+    "detail": "docs/DETAIL.md"
+  }
+}

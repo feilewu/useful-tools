@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "IM 推送桥",
+    "description": "对外暴露本地 HTTP 接口，把文本推送到已接入的 DSH-IM 会话，依赖 DSH IM 插件。",
+    "detail": "docs/DETAIL.md"
+  }
+}

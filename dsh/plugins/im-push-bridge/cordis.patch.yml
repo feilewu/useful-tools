@@ -1,0 +1,9 @@
+- insert:
+    - id: im-push-bridge
+      name: '@local/im-push-bridge'
+      config:
+        path: /api/im-push
+        secret: ''
+        chatKey: ''
+        match: ''
+        allowRemote: false
