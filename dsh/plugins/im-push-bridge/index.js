@@ -5,16 +5,18 @@ try {
   const { default: z } = await import('@deepseek-ai/schemastery')
   Config = z.object({
     path: z.string().default('/api/dsh-im-push'),
-    secret: z.string().default(''),
-    chatKey: z.string().default(''),
-    match: z.string().default(''),
-    allowRemote: z.boolean().default(false),
+    secret: z.string().default('').role('secret').volatile(),
+    chatKey: z.string().default('').volatile(),
+    match: z.string().default('').volatile(),
+    allowRemote: z.boolean().default(false).volatile(),
     maxBodyBytes: z.number().default(64 * 1024),
   })
 } catch {
   // Without schemastery the row config still works as plain data; only the UI form is missing.
 }
 export { Config }
+
+export const inject = ['webServer', 'dshIm']
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const MAX_TEXT_CHARS = 4000
@@ -96,60 +98,107 @@ function remoteAllowed(request, config) {
   return typeof address === 'string' && LOOPBACK.has(address)
 }
 
-function resolveChat(im, config) {
-  if (config.chatKey) return config.chatKey
+// HTTP status of one @xmanrui/dsh-im delivery error code.
+const DELIVERY_STATUS = Object.freeze({
+  'bad-request': 400,
+  'unknown-bot': 404,
+  'unknown-target': 404,
+  'target-conflict': 409,
+  'invalid-target': 422,
+  'bot-not-connected': 503,
+  'target-rejected': 422,
+  'delivery-failed': 502,
+  cancelled: 408,
+})
 
-  const keys = new Set()
-  for (const session of im.status().sessions ?? []) {
-    for (const binding of session.bindings ?? []) keys.add(String(binding.chat))
+function targetLabel(botId, target) {
+  return `${botId}/${String(target?.targetId ?? '')}`
+}
+
+/** Every delivery target of every mounted bot, as `{ botId, channel, ...target }`. */
+async function dshImTargets(host) {
+  const bots = await host.listBots()
+  const targets = []
+  const failures = []
+  for (const bot of bots ?? []) {
+    try {
+      const list = await host.listTargets(bot.botId)
+      for (const target of list ?? []) targets.push({ botId: bot.botId, channel: bot.channel, ...target })
+    } catch (error) {
+      failures.push({ botId: bot.botId, code: error?.code ?? 'list-failed', message: String(error?.message ?? error) })
+    }
   }
-  let candidates = [...keys]
-  if (config.match) candidates = candidates.filter(key => key.includes(config.match))
+  return { bots: bots ?? [], targets, failures }
+}
+
+/** Resolve one delivery target from `chatKey` (`targetId` or `botId/targetId`) or `match`. */
+async function resolveDshImTarget(host, config) {
+  const { targets } = await dshImTargets(host)
+  let candidates = targets
+  if (config.chatKey) {
+    candidates = targets.filter(target => target.targetId === config.chatKey
+      || targetLabel(target.botId, target) === config.chatKey)
+  } else if (config.match) {
+    candidates = targets.filter(target => [
+      target.targetId,
+      target.name,
+      target.kind,
+      target.route?.chatId,
+      target.route?.conversationId,
+    ].some(value => typeof value === 'string' && value.includes(config.match)))
+  }
   if (candidates.length === 1) return candidates[0]
 
   const error = new Error(candidates.length
-    ? 'Multiple chats match; set config.chatKey.'
-    : 'No chat found; chat with the bot once, or set config.chatKey.')
+    ? 'Multiple targets match; set config.chatKey to one of the candidates.'
+    : 'No target found; message the bot once, or set config.chatKey.')
   error.code = candidates.length ? 'chat-ambiguous' : 'chat-unresolved'
-  error.candidates = candidates
+  error.candidates = candidates.map(target => targetLabel(target.botId, target))
   throw error
 }
 
-function statusOf(result) {
-  switch (result?.status) {
-    case 'confirmed': return 200
-    case 'uncertain': return 202
-    case 'partial': return 207
-    default: return 502
-  }
+/** Read one Config field: a volatile field is a live reference, an ordinary field its value. */
+function fieldValue(field, fallback) {
+  if (field === undefined || field === null) return fallback
+  if (typeof field === 'object' && typeof field.get === 'function') return field.get() ?? fallback
+  return field
 }
 
 export function apply(ctx, config = {}) {
-  const settings = { ...DEFAULTS, ...config }
-  if (settings.secret !== '' && (typeof settings.secret !== 'string' || settings.secret.length < 16)) {
-    throw new Error('im-push-bridge: config.secret must be at least 16 characters when set')
-  }
-  if (typeof settings.path !== 'string' || !settings.path.startsWith('/')) {
+  const read = () => ({
+    path: fieldValue(config.path, DEFAULTS.path),
+    secret: fieldValue(config.secret, DEFAULTS.secret),
+    chatKey: fieldValue(config.chatKey, DEFAULTS.chatKey),
+    match: fieldValue(config.match, DEFAULTS.match),
+    allowRemote: fieldValue(config.allowRemote, DEFAULTS.allowRemote),
+    maxBodyBytes: fieldValue(config.maxBodyBytes, DEFAULTS.maxBodyBytes),
+  })
+
+  const initial = read()
+  if (typeof initial.path !== 'string' || !initial.path.startsWith('/')) {
     throw new Error('im-push-bridge: config.path must start with "/"')
   }
 
-  const base = settings.path.replace(/\/+$/, '')
+  const base = initial.path.replace(/\/+$/, '')
+  const usableSecret = settings => (typeof settings.secret === 'string' && settings.secret.length >= 16 ? settings.secret : '')
   const authorize = (request) => {
-    if (!settings.secret) return 'anonymous'
+    const secret = usableSecret(read())
+    if (!secret) return 'anonymous'
     const provided = headerValue(request.headers, 'x-push-secret') ?? bearer(request.headers)
-    return safeEqual(provided, settings.secret) ? 'anonymous' : 'deny'
+    return safeEqual(provided, secret) ? 'anonymous' : 'deny'
   }
 
   const notConfigured = (response) => json(response, 503, {
-    error: { code: 'not-configured', message: 'Set config.secret in the plugin configuration first.' },
+    error: { code: 'not-configured', message: 'Set config.secret (at least 16 characters) in the plugin configuration first.' },
   })
 
   const send = async (request, response) => {
+    const settings = read()
     if (!remoteAllowed(request, settings)) {
       json(response, 403, { error: { code: 'forbidden', message: 'Remote callers are disabled.' } })
       return
     }
-    if (!settings.secret) {
+    if (!usableSecret(settings)) {
       notConfigured(response)
       return
     }
@@ -158,9 +207,9 @@ export function apply(ctx, config = {}) {
       return
     }
 
-    const im = ctx.get('im')
-    if (!im) {
-      json(response, 503, { error: { code: 'im-unavailable', message: 'The IM host is not available.' } })
+    const host = ctx.get('dshIm')
+    if (!host) {
+      json(response, 503, { error: { code: 'im-unavailable', message: 'The dshIm delivery service is not available.' } })
       return
     }
 
@@ -183,9 +232,9 @@ export function apply(ctx, config = {}) {
       return
     }
 
-    let chat
+    let target
     try {
-      chat = resolveChat(im, settings)
+      target = await resolveDshImTarget(host, settings)
     } catch (error) {
       json(response, 409, {
         error: { code: error.code, message: error.message, candidates: error.candidates ?? [] },
@@ -194,25 +243,27 @@ export function apply(ctx, config = {}) {
     }
 
     try {
-      const result = await im.send(chat, text)
-      json(response, statusOf(result), {
-        status: result?.status ?? 'unknown',
-        sent: result?.status === 'confirmed',
-        messageKey: result?.message?.key ? String(result.message.key) : undefined,
+      const result = await host.send(target.botId, target.targetId, text, {})
+      json(response, 200, {
+        status: 'confirmed',
+        sent: result?.sent === true,
+        botId: target.botId,
+        targetId: target.targetId,
       })
     } catch (error) {
-      json(response, 502, {
+      json(response, DELIVERY_STATUS[error?.code] ?? 502, {
         error: { code: error?.code ?? 'send-failed', message: String(error?.message ?? error) },
       })
     }
   }
 
   const chats = async (request, response) => {
+    const settings = read()
     if (!remoteAllowed(request, settings)) {
       json(response, 403, { error: { code: 'forbidden', message: 'Remote callers are disabled.' } })
       return
     }
-    if (!settings.secret) {
+    if (!usableSecret(settings)) {
       notConfigured(response)
       return
     }
@@ -221,37 +272,35 @@ export function apply(ctx, config = {}) {
       return
     }
 
-    const im = ctx.get('im')
-    if (!im) {
-      json(response, 503, { error: { code: 'im-unavailable', message: 'The IM host is not available.' } })
+    const host = ctx.get('dshIm')
+    if (!host) {
+      json(response, 503, { error: { code: 'im-unavailable', message: 'The dshIm delivery service is not available.' } })
       return
     }
 
-    const status = im.status()
-    const sessions = (status.sessions ?? []).map(session => ({
-      sessionId: String(session.sessionId),
-      key: session.key,
-      owner: session.owner,
-      bindings: (session.bindings ?? []).map(binding => ({
-        chat: String(binding.chat),
-        writable: binding.writable,
-        home: binding.home ?? false,
-        thread: binding.thread,
-      })),
-    }))
+    let listed
+    try {
+      listed = await dshImTargets(host)
+    } catch (error) {
+      json(response, DELIVERY_STATUS[error?.code] ?? 502, {
+        error: { code: error?.code ?? 'list-failed', message: String(error?.message ?? error) },
+      })
+      return
+    }
     json(response, 200, {
       configuredChat: settings.chatKey || null,
       match: settings.match || null,
-      chats: [...new Set(sessions.flatMap(session => session.bindings.map(binding => binding.chat)))],
-      bots: status.bots ?? [],
-      sources: (status.sources ?? []).map(source => ({
-        id: source.id,
-        bot: source.bot,
-        chats: source.chats ?? [],
-        users: source.users ?? [],
-        writable: source.writable,
+      bots: listed.bots,
+      targets: listed.targets.map(target => ({
+        botId: target.botId,
+        channel: target.channel,
+        targetId: target.targetId,
+        name: target.name,
+        kind: target.kind,
+        route: target.route,
+        sessionSync: target.sessionSync,
       })),
-      sessions,
+      failures: listed.failures,
     })
   }
 

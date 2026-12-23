@@ -1,30 +1,14 @@
 import assert from 'node:assert/strict'
-import { apply } from '../index.js'
+import { apply, inject } from '../index.js'
+
+assert.deepEqual(inject, ['webServer', 'dshIm'], 'the routes need the web server and the dshIm delivery service')
 
 const SECRET = 'test-secret-0123456789'
 
-function harness(config = { secret: SECRET }, imOverrides = {}) {
+function contextWith(services) {
   const routes = new Map()
-  const sent = []
-  const im = {
-    status: () => ({
-      sessions: [{
-        sessionId: 'session-1',
-        key: 'im:test',
-        owner: 'owner-1',
-        bindings: [{ chat: 'p2p:test@im.wechat', writable: true, home: true }],
-      }],
-      bots: [{ id: 'wx_test', platform: 'weixin', sid: '1', status: 1 }],
-      sources: [{ id: 'wx-source', bot: 'wx_test', chats: ['p2p:test@im.wechat'], users: [], writable: true }],
-    }),
-    send: async (chat, text) => {
-      sent.push({ chat, text })
-      return { status: 'confirmed', message: { key: 'msg-1' } }
-    },
-    ...imOverrides,
-  }
   const ctx = {
-    get: name => (name === 'im' ? im : undefined),
+    get: name => services[name],
     effect: fn => {
       const dispose = fn()
       return () => dispose()
@@ -37,8 +21,28 @@ function harness(config = { secret: SECRET }, imOverrides = {}) {
       },
     },
   }
+  return { ctx, routes }
+}
+
+function harness(config = { secret: SECRET }, dshImOverrides = {}) {
+  const sent = []
+  const dshIm = {
+    listBots: async () => [{ botId: 'wx_test', channel: 'weixin' }],
+    listTargets: async () => [{
+      targetId: 'p2p:test',
+      name: 'Test',
+      kind: 'user',
+      route: { toUserId: 'test@im.wechat' },
+    }],
+    send: async (botId, targetId, text) => {
+      sent.push({ botId, targetId, text })
+      return { sent: true }
+    },
+    ...dshImOverrides,
+  }
+  const { ctx, routes } = contextWith({ dshIm })
   apply(ctx, config)
-  return { routes, sent, im }
+  return { routes, sent, dshIm }
 }
 
 function request(method, body, headers = {}) {
@@ -72,23 +76,28 @@ function response() {
   assert.equal(sendRoute.auth({ headers: {} }), 'deny')
 }
 
-// 2. successful send resolves chat from session bindings
+// 2. successful send resolves the single target
 {
   const { routes, sent } = harness()
   const res = response()
   await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
   assert.equal(res.status, 200)
-  assert.equal(res.body.status, 'confirmed')
-  assert.deepEqual(sent.at(-1), { chat: 'p2p:test@im.wechat', text: 'hello' })
+  assert.equal(res.body.sent, true)
+  assert.deepEqual(sent.at(-1), { botId: 'wx_test', targetId: 'p2p:test', text: 'hello' })
 }
 
 // 3. explicit chatKey wins
 {
-  const { routes, sent } = harness({ secret: SECRET, chatKey: 'p2p:fixed@im.wechat' })
+  const { routes, sent } = harness({ secret: SECRET, chatKey: 'wx_test/p2p:fixed' }, {
+    listTargets: async () => [
+      { targetId: 'p2p:test', kind: 'user', route: {} },
+      { targetId: 'p2p:fixed', kind: 'user', route: {} },
+    ],
+  })
   const res = response()
   await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hi' })), res)
   assert.equal(res.status, 200)
-  assert.equal(sent.at(-1).chat, 'p2p:fixed@im.wechat')
+  assert.equal(sent.at(-1).targetId, 'p2p:fixed')
 }
 
 // 4. invalid input
@@ -140,69 +149,86 @@ function response() {
   }
 }
 
-// 8. ambiguous chat
+// 8. ambiguous targets are refused, match narrows, chatKey selects
+{
+  const targets = [
+    { targetId: 'p2p:a', kind: 'user', route: {} },
+    { targetId: 'p2p:b', kind: 'user', route: {} },
+  ]
+  const ambiguous = harness({ secret: SECRET }, { listTargets: async () => targets })
+  const refused = response()
+  await ambiguous.routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), refused)
+  assert.equal(refused.status, 409)
+  assert.equal(refused.body.error.code, 'chat-ambiguous')
+  assert.deepEqual(refused.body.error.candidates.sort(), ['wx_test/p2p:a', 'wx_test/p2p:b'])
+
+  const narrowed = harness({ secret: SECRET, match: 'b' }, { listTargets: async () => targets })
+  const res = response()
+  await narrowed.routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
+  assert.equal(res.status, 200)
+  assert.equal(narrowed.sent.at(-1).targetId, 'p2p:b')
+}
+
+// 9. the delivery error code becomes the HTTP status
 {
   const { routes } = harness({ secret: SECRET }, {
-    status: () => ({
-      sessions: [
-        { sessionId: 's1', key: 'k1', owner: 'o', bindings: [{ chat: 'p2p:a@im.wechat', writable: true }] },
-        { sessionId: 's2', key: 'k2', owner: 'o', bindings: [{ chat: 'p2p:b@im.wechat', writable: true }] },
-      ],
-      bots: [],
-      sources: [],
-    }),
+    send: async () => {
+      throw Object.assign(new Error('Unknown target'), { code: 'unknown-target' })
+    },
   })
   const res = response()
   await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
-  assert.equal(res.status, 409)
-  assert.equal(res.body.error.code, 'chat-ambiguous')
-  assert.deepEqual(res.body.error.candidates.sort(), ['p2p:a@im.wechat', 'p2p:b@im.wechat'])
+  assert.equal(res.status, 404)
+  assert.equal(res.body.error.code, 'unknown-target')
 }
 
-// 9. match narrows the candidates
+// 10. dshIm missing
 {
-  const { routes, sent } = harness({ secret: SECRET, match: 'b@' }, {
-    status: () => ({
-      sessions: [
-        { sessionId: 's1', key: 'k1', owner: 'o', bindings: [{ chat: 'p2p:a@im.wechat', writable: true }] },
-        { sessionId: 's2', key: 'k2', owner: 'o', bindings: [{ chat: 'p2p:b@im.wechat', writable: true }] },
-      ],
-      bots: [],
-      sources: [],
-    }),
-  })
+  const { ctx, routes } = contextWith({})
+  apply(ctx, { secret: SECRET })
   const res = response()
   await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
-  assert.equal(res.status, 200)
-  assert.equal(sent.at(-1).chat, 'p2p:b@im.wechat')
-}
-
-// 10. IM service missing
-{
-  const { routes } = harness({ secret: SECRET }, undefined)
-  const ctxWithoutIm = routes
-  assert.ok(ctxWithoutIm)
-  const res = response()
-  // Rebuild with a harness whose ctx.get('im') is undefined.
-  const routes2 = new Map()
-  apply({
-    get: () => undefined,
-    effect: fn => { fn(); return () => {} },
-    webServer: { register: route => { routes2.set(route.path, route); return () => routes2.delete(route.path) } },
-  }, { secret: SECRET })
-  await routes2.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
   assert.equal(res.status, 503)
   assert.equal(res.body.error.code, 'im-unavailable')
 }
 
-// 11. chat discovery
+// 11. target discovery
 {
   const { routes } = harness()
   const res = response()
   await routes.get('/api/dsh-im-push/chats').handler(request('GET'), res)
   assert.equal(res.status, 200)
-  assert.deepEqual(res.body.chats, ['p2p:test@im.wechat'])
-  assert.equal(res.body.sources[0].id, 'wx-source')
+  assert.deepEqual(res.body.targets.map(target => target.targetId), ['p2p:test'])
+  assert.deepEqual(res.body.bots, [{ botId: 'wx_test', channel: 'weixin' }])
+  assert.deepEqual(res.body.failures, [])
+}
+
+// 12. volatile config references are read per request
+{
+  let secret = ''
+  const { routes } = harness({ secret: { get: () => secret } })
+  const route = routes.get('/api/dsh-im-push/send')
+  const unconfigured = response()
+  await route.handler(request('POST', JSON.stringify({ text: 'hello' })), unconfigured)
+  assert.equal(unconfigured.status, 503)
+  assert.equal(unconfigured.body.error.code, 'not-configured')
+
+  secret = SECRET
+  assert.equal(route.auth({ headers: { 'x-push-secret': 'wrong' } }), 'deny')
+  assert.equal(route.auth({ headers: { 'x-push-secret': SECRET } }), 'anonymous')
+  const sent = response()
+  await route.handler(request('POST', JSON.stringify({ text: 'hello' })), sent)
+  assert.equal(sent.status, 200)
+  assert.equal(sent.body.sent, true)
+}
+
+// 13. a too-short secret leaves the bridge unconfigured
+{
+  const { routes } = harness({ secret: 'short' })
+  const res = response()
+  await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
+  assert.equal(res.status, 503)
+  assert.equal(res.body.error.code, 'not-configured')
 }
 
 console.log('smoke: all assertions passed')
