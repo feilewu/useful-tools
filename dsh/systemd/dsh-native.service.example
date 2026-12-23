@@ -1,0 +1,23 @@
+[Unit]
+Description=Native DeepSeek Harness (dshuser)
+After=network.target
+
+[Service]
+Type=simple
+User=dshuser
+Group=dshuser
+WorkingDirectory=/home/dshuser/dsh-native-workspace
+Environment=HOME=/home/dshuser
+Environment=DSH_HOME=/home/dshuser/.dsh-native
+Environment=DSH_PUBLIC_URL=https://dsh.example.com
+Environment=DSH_TRUSTED_HOST=dsh.example.com
+Environment=NODE_BIN=/home/dshuser/.nvm/versions/node/vX.Y.Z/bin/node
+Environment=DSH_BIN=/home/dshuser/.nvm/versions/node/vX.Y.Z/bin/dsh
+ExecStart=/home/dshuser/dsh-native-helper/run.sh
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

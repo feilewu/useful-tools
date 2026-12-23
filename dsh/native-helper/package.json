@@ -1,0 +1,10 @@
+{
+  "name": "dsh-native-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local DSH token exchange and HTTP/WebSocket proxy helper for native deployment",
+  "main": "index.js",
+  "dependencies": {
+    "http-proxy": "^1.18.1"
+  }
+}

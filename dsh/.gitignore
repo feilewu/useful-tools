@@ -1,0 +1,4 @@
+native-helper/node_modules/
+*.log
+*.bak
+*.bak.*

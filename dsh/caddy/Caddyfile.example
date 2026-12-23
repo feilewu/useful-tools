@@ -1,0 +1,16 @@
+# 将 <basic-auth-user>、<bcrypt-hash> 替换为实际值。
+# 可用 `caddy hash-password` 生成 bcrypt 哈希，不要把明文密码写入配置文件。
+dsh.example.com {
+	basic_auth {
+		<basic-auth-user> <bcrypt-hash>
+	}
+	reverse_proxy 127.0.0.1:3180
+	import common
+}
+
+# 可选：旧 Docker 部署保留独立域名入口。
+# 旧容器/旧端口/旧数据不迁移；认证方式沿用旧部署自身配置。
+dsh-docker.example.com {
+	reverse_proxy 127.0.0.1:3080
+	import common
+}
