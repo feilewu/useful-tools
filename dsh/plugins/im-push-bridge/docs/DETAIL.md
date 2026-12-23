@@ -46,6 +46,80 @@ curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
 
 列出当前的 target 候选与机器人，用于确定 `target` / `bot` 的值。返回 `bots`、`targets`（含 `botId`、`targetId`、`kind`、`route`）和每个 bot 的读取失败信息 `failures`。
 
+## Docker 容器访问
+
+`allowRemote=false` 时，接口只接受回环来源（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）。Docker 容器内的 `127.0.0.1` 是容器自己的 loopback，不是宿主机；直接使用 `127.0.0.1`、Docker 网桥网关或 `host.docker.internal` 访问宿主机上的 `127.0.0.1:3179` 都会失败。不要把 DSH 改为监听 `0.0.0.0` 或打开 `allowRemote` 作为默认方案，这会扩大整个 DSH Web 服务的暴露面。
+
+推荐让 DSH 继续只监听 `127.0.0.1:3179` 并保持 `allowRemote=false`，在宿主机上增加一个仅监听指定 Docker 网桥网关的内部转发入口，由它回环转发到 DSH：
+
+```text
+调用方容器
+  → <docker-gateway>:<proxy-port>（宿主机上的内部反向代理，仅监听网桥网关）
+  → 127.0.0.1:3179（DSH im-push-bridge）
+```
+
+代理必须运行在能访问宿主机回环地址的网络命名空间中（例如 Docker `network_mode: host` 或宿主机进程）；转发到 DSH 的来源地址为 `127.0.0.1`，因此无需开启 `allowRemote`。
+
+步骤：
+
+1. 确认 DSH 启动参数中的监听端口和可信 Host。例如：
+
+   ```bash
+   dsh --profile web --host 127.0.0.1 --port 3179 --trusted-host dsh.example.com
+   ```
+
+2. 查询调用方容器所在 Docker 网络的子网和网关。以 Compose 网络为例：
+
+   ```bash
+   docker network inspect <network> \
+     --format '{{range .IPAM.Config}}{{.Subnet}} -> {{.Gateway}}{{end}}'
+   ```
+
+   例如输出 `172.23.0.0/16 -> 172.23.0.1`。
+
+3. 在宿主机网络模式的反向代理中添加内部入口，只绑定 Docker 网关地址，限制来源为对应 Docker 子网，并将 `Host` 改写为 DSH 的 `--trusted-host`。以 Caddy 为例：
+
+   ```caddyfile
+   http://172.23.0.1:31790 {
+       bind 172.23.0.1
+       @denied not remote_ip 172.23.0.0/16
+       respond @denied "forbidden" 403
+
+       reverse_proxy 127.0.0.1:3179 {
+           header_up Host dsh.example.com
+           header_up X-Forwarded-Proto https
+           header_up X-Forwarded-Host dsh.example.com
+       }
+   }
+   ```
+
+   `bind` 不能省略，否则站点地址中的 IP 不会自动限制监听地址；确保 `ss -ltnp | grep 31790` 只显示 `172.23.0.1:31790`，没有 `0.0.0.0:31790` 或 `[::]:31790`。修改配置后先校验再重启代理。
+
+4. 调用方容器使用内部入口地址，并确保该地址在调用方的出站白名单中。例如 notify-hub 的渠道 URL 和 `.env` 分别配置为：
+
+   ```text
+   http://172.23.0.1:31790/api/dsh-im-push/send
+   NOTIFY_WEBHOOK_ALLOWED_HOSTS=172.23.0.1
+   ```
+
+   请求仍需携带 `x-push-secret`（或 Bearer）密钥。`host.docker.internal` 只有在调用方配置了 `extra_hosts` 后才会解析；标准的 `host.docker.internal:host-gateway` 通常指向默认 Docker 网桥 `172.17.0.1`，与 `172.23.0.1` 不是同一地址，不能直接混用。
+
+5. 验证：
+
+   ```bash
+   # 从调用方容器测试；未携带密钥时返回 403 说明已到达插件鉴权层（不是连接失败）
+   docker exec <caller-container> curl -sS -o /dev/null -w '%{http_code}\n' \
+     http://172.23.0.1:31790/api/dsh-im-push/chats
+   ```
+
+   预期返回 `403`；如果插件未配置 `secret`，则返回 `503` 和 `not-configured`。携带正确密钥后，`/chats` 应返回 `200`；`/send` 仅在目标聊天唯一或请求中明确提供 `target`/`bot` 时成功，否则可能返回 `409 chat-ambiguous` 并在 `candidates` 中列出候选。
+
+注意：
+
+- 内部代理不得绑定到 `0.0.0.0`、公网接口或所有 Docker 网桥；只允许调用方容器所在网段访问。
+- 不要把 `secret` 写进代理配置或公开仓库。
+- 若把 `im-push-bridge` 改为容器部署，容器间访问的来源是容器 IP，不再是回环地址；此时需使用独立受控的 Docker 网络并按需配置 `allowRemote: true`，不要与上面的宿主机回环转发方案混用。
+
 ## 安全
 
 - 路由挂在 DSH WebServer 上，而该服务可能被反向代理暴露到公网；密钥是唯一有效的门禁，请使用足够长的随机值。

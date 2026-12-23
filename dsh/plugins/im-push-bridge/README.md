@@ -6,4 +6,4 @@
 - **接口**：`POST /api/dsh-im-push/send`、`GET /api/dsh-im-push/chats`
 - **鉴权**：`x-push-secret: <secret>` 或 `Authorization: Bearer <secret>`
 
-配置项、调用示例、安全边界与限制见 [docs/DETAIL.md](docs/DETAIL.md)。
+配置项、调用示例、Docker 容器访问、安全边界与限制见 [docs/DETAIL.md](docs/DETAIL.md)。
