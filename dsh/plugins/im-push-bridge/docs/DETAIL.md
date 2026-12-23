@@ -62,10 +62,10 @@ curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
 
 步骤：
 
-1. 确认 DSH 启动参数中的监听端口和可信 Host。例如：
+1. 确认 DSH 启动参数中的监听地址和端口；`--trusted-host` / `--public-url` 按实际公网访问配置。下面的内部转发使用回环 Host，不需要在代理请求头中填写外部域名。例如：
 
    ```bash
-   dsh --profile web --host 127.0.0.1 --port 3179 --trusted-host dsh.example.com
+   dsh --profile web --host 127.0.0.1 --port 3179
    ```
 
 2. 查询调用方容器所在 Docker 网络的子网和网关。以 Compose 网络为例：
@@ -77,7 +77,7 @@ curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
 
    例如输出 `172.23.0.0/16 -> 172.23.0.1`。
 
-3. 在宿主机网络模式的反向代理中添加内部入口，只绑定 Docker 网关地址，限制来源为对应 Docker 子网，并将 `Host` 改写为 DSH 的 `--trusted-host`。以 Caddy 为例：
+3. 在宿主机网络模式的反向代理中添加内部入口，只绑定 Docker 网关地址，限制来源为对应 Docker 子网，并将 `Host` 改写为 DSH 接受的 Host。内部转发可直接使用回环 Host（`127.0.0.1:3179`），无需填写对外域名；如果 `Host` 保留内部入口地址（例如 `172.23.0.1:31790`），DSH 会返回 `403 forbidden`。以 Caddy 为例：
 
    ```caddyfile
    http://172.23.0.1:31790 {
@@ -86,9 +86,9 @@ curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
        respond @denied "forbidden" 403
 
        reverse_proxy 127.0.0.1:3179 {
-           header_up Host dsh.example.com
-           header_up X-Forwarded-Proto https
-           header_up X-Forwarded-Host dsh.example.com
+           header_up Host 127.0.0.1:3179
+           header_up X-Forwarded-Host 127.0.0.1:3179
+           header_up X-Forwarded-Proto http
        }
    }
    ```
@@ -107,12 +107,16 @@ curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
 5. 验证：
 
    ```bash
-   # 从调用方容器测试；未携带密钥时返回 403 说明已到达插件鉴权层（不是连接失败）
+   # Host 已被 DSH 接受时，未登录访问 / 应返回 401（而不是 403 forbidden）
+   docker exec <caller-container> curl -sS -o /dev/null -w '%{http_code}\n' \
+     http://172.23.0.1:31790/
+
+   # 未携带密钥访问插件接口返回 403，说明已到达插件鉴权层（不是连接失败）
    docker exec <caller-container> curl -sS -o /dev/null -w '%{http_code}\n' \
      http://172.23.0.1:31790/api/dsh-im-push/chats
    ```
 
-   预期返回 `403`；如果插件未配置 `secret`，则返回 `503` 和 `not-configured`。携带正确密钥后，`/chats` 应返回 `200`；`/send` 仅在目标聊天唯一或请求中明确提供 `target`/`bot` 时成功，否则可能返回 `409 chat-ambiguous` 并在 `candidates` 中列出候选。
+   预期分别为 `401` 和 `403`；如果插件未配置 `secret`，插件接口会返回 `503` 和 `not-configured`。携带正确密钥后，`/chats` 应返回 `200`；`/send` 仅在目标聊天唯一或请求中明确提供 `target`/`bot` 时成功，否则可能返回 `409 chat-ambiguous` 并在 `candidates` 中列出候选。
 
 注意：
 
