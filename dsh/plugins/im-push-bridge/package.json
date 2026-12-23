@@ -16,6 +16,9 @@
     "docs",
     "icon.svg"
   ],
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

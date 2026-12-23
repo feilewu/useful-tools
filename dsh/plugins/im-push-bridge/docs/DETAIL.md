@@ -15,7 +15,7 @@
 | 字段 | 说明 |
 |---|---|
 | `path` | 路由前缀，默认 `/api/dsh-im-push` |
-| `secret` | 调用密钥，至少 16 个字符；为空时插件拒绝启动 |
+| `secret` | 调用密钥，至少 16 个字符；为空时接口返回 `503 not-configured` |
 | `chatKey` | 精确的 `ImChatKey`；留空时从当前 IM 会话绑定里解析 |
 | `match` | 未设置 `chatKey` 时，用该子串筛选候选 chat |
 | `allowRemote` | 是否允许非回环来源，默认 `false` |
@@ -24,6 +24,8 @@
 ## 接口
 
 鉴权：`x-push-secret: <secret>` 或 `Authorization: Bearer <secret>`。
+
+`secret` 可在 Plugins 页的插件配置表单里填写；未配置时两个接口都返回 `503 not-configured`。
 
 ### `POST /api/dsh-im-push/send`
 

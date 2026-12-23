@@ -1,5 +1,21 @@
 import { timingSafeEqual } from 'node:crypto'
 
+let Config
+try {
+  const { default: z } = await import('@deepseek-ai/schemastery')
+  Config = z.object({
+    path: z.string().default('/api/dsh-im-push'),
+    secret: z.string().default(''),
+    chatKey: z.string().default(''),
+    match: z.string().default(''),
+    allowRemote: z.boolean().default(false),
+    maxBodyBytes: z.number().default(64 * 1024),
+  })
+} catch {
+  // Without schemastery the row config still works as plain data; only the UI form is missing.
+}
+export { Config }
+
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const MAX_TEXT_CHARS = 4000
 
@@ -110,8 +126,8 @@ function statusOf(result) {
 
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
-  if (typeof settings.secret !== 'string' || settings.secret.length < 16) {
-    throw new Error('im-push-bridge: config.secret must be at least 16 characters')
+  if (settings.secret !== '' && (typeof settings.secret !== 'string' || settings.secret.length < 16)) {
+    throw new Error('im-push-bridge: config.secret must be at least 16 characters when set')
   }
   if (typeof settings.path !== 'string' || !settings.path.startsWith('/')) {
     throw new Error('im-push-bridge: config.path must start with "/"')
@@ -119,13 +135,22 @@ export function apply(ctx, config = {}) {
 
   const base = settings.path.replace(/\/+$/, '')
   const authorize = (request) => {
+    if (!settings.secret) return 'anonymous'
     const provided = headerValue(request.headers, 'x-push-secret') ?? bearer(request.headers)
     return safeEqual(provided, settings.secret) ? 'anonymous' : 'deny'
   }
 
+  const notConfigured = (response) => json(response, 503, {
+    error: { code: 'not-configured', message: 'Set config.secret in the plugin configuration first.' },
+  })
+
   const send = async (request, response) => {
     if (!remoteAllowed(request, settings)) {
       json(response, 403, { error: { code: 'forbidden', message: 'Remote callers are disabled.' } })
+      return
+    }
+    if (!settings.secret) {
+      notConfigured(response)
       return
     }
     if (request.method !== 'POST') {
@@ -185,6 +210,10 @@ export function apply(ctx, config = {}) {
   const chats = async (request, response) => {
     if (!remoteAllowed(request, settings)) {
       json(response, 403, { error: { code: 'forbidden', message: 'Remote callers are disabled.' } })
+      return
+    }
+    if (!settings.secret) {
+      notConfigured(response)
       return
     }
     if (request.method !== 'GET') {
