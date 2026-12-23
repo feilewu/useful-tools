@@ -14,7 +14,7 @@
 
 | 字段 | 说明 |
 |---|---|
-| `path` | 路由前缀，默认 `/api/im-push` |
+| `path` | 路由前缀，默认 `/api/dsh-im-push` |
 | `secret` | 调用密钥，至少 16 个字符；为空时插件拒绝启动 |
 | `chatKey` | 精确的 `ImChatKey`；留空时从当前 IM 会话绑定里解析 |
 | `match` | 未设置 `chatKey` 时，用该子串筛选候选 chat |
@@ -25,10 +25,10 @@
 
 鉴权：`x-push-secret: <secret>` 或 `Authorization: Bearer <secret>`。
 
-### `POST /api/im-push/send`
+### `POST /api/dsh-im-push/send`
 
 ```bash
-curl -X POST http://127.0.0.1:3179/api/im-push/send \
+curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
   -H 'x-push-secret: <secret>' \
   -H 'Content-Type: application/json' \
   -d '{"text":"构建完成"}'
@@ -36,7 +36,7 @@ curl -X POST http://127.0.0.1:3179/api/im-push/send \
 
 返回 `{ "status": "confirmed", "sent": true }` 表示平台已接受；`uncertain` / `partial` / `failed` 分别对应 202 / 207 / 502。成功只代表发送接口接受请求，不代表对方已读。
 
-### `GET /api/im-push/chats`
+### `GET /api/dsh-im-push/chats`
 
 列出当前的 chat 候选、机器人与来源，用于填写 `chatKey` 或 `match`。
 

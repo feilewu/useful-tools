@@ -2,7 +2,7 @@
     - id: im-push-bridge
       name: '@local/im-push-bridge'
       config:
-        path: /api/im-push
+        path: /api/dsh-im-push
         secret: ''
         chatKey: ''
         match: ''

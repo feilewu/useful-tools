@@ -4,7 +4,7 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const MAX_TEXT_CHARS = 4000
 
 const DEFAULTS = Object.freeze({
-  path: '/api/im-push',
+  path: '/api/dsh-im-push',
   secret: '',
   chatKey: '',
   match: '',

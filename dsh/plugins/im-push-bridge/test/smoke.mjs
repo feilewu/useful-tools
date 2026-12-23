@@ -38,10 +38,10 @@ const ctx = {
 }
 
 apply(ctx, { secret: SECRET })
-assert.ok(routes.has('/api/im-push/send'))
-assert.ok(routes.has('/api/im-push/chats'))
+assert.ok(routes.has('/api/dsh-im-push/send'))
+assert.ok(routes.has('/api/dsh-im-push/chats'))
 
-const sendRoute = routes.get('/api/im-push/send')
+const sendRoute = routes.get('/api/dsh-im-push/send')
 assert.equal(sendRoute.auth({ headers: { 'x-push-secret': SECRET } }), 'anonymous')
 assert.equal(sendRoute.auth({ headers: { 'x-push-secret': 'wrong' } }), 'deny')
 assert.equal(sendRoute.auth({ headers: { authorization: `Bearer ${SECRET}` } }), 'anonymous')
@@ -90,7 +90,7 @@ function response() {
 
 {
   const res = response()
-  await routes.get('/api/im-push/chats').handler(request('GET'), res)
+  await routes.get('/api/dsh-im-push/chats').handler(request('GET'), res)
   assert.equal(res.status, 200)
   assert.deepEqual(res.body.chats, ['p2p:test@im.wechat'])
 }
