@@ -6,6 +6,11 @@ try {
   Config = z.object({
     path: z.string().default('/api/dsh-im-push'),
     secret: z.string().default('').role('secret').volatile(),
+    aliases: z.array(z.object({
+      name: z.string().default(''),
+      bot: z.string().default(''),
+      target: z.string().default(''),
+    })).default([]).volatile(),
     allowRemote: z.boolean().default(false),
     maxBodyBytes: z.number().default(64 * 1024),
   })
@@ -22,6 +27,7 @@ const MAX_TEXT_CHARS = 4000
 const DEFAULTS = Object.freeze({
   path: '/api/dsh-im-push',
   secret: '',
+  aliases: [],
   allowRemote: false,
   maxBodyBytes: 64 * 1024,
 })
@@ -127,17 +133,50 @@ async function dshImTargets(host) {
   return { bots: bots ?? [], targets, failures }
 }
 
-/** Read the requested destination from one send payload: `target` (optionally `botId/targetId`) and `bot`. */
-function requestedTarget(payload) {
-  const bot = typeof payload?.bot === 'string' ? payload.bot.trim() : ''
-  let target = typeof payload?.target === 'string' ? payload.target.trim() : ''
+function normalizeAliases(value) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    const bot = typeof item.bot === 'string' ? item.bot.trim() : ''
+    const target = typeof item.target === 'string' ? item.target.trim() : ''
+    if (!name) continue
+    out.push({ name, bot, target })
+  }
+  return out
+}
+
+/** Read the requested destination from one send payload: `alias`, or `target` (optionally `botId/targetId`) and `bot`. */
+function requestedTarget(payload, settings) {
+  const aliasName = typeof payload?.alias === 'string' ? payload.alias.trim() : ''
+  const aliases = normalizeAliases(settings.aliases)
+  const alias = aliasName ? aliases.find(item => item.name === aliasName) : undefined
+  if (aliasName && !alias) {
+    const error = new Error(`Unknown alias: ${aliasName}`)
+    error.code = 'alias-not-found'
+    error.status = 404
+    error.candidates = aliases.map(item => item.name)
+    throw error
+  }
+
+  const bot = typeof payload?.bot === 'string' && payload.bot.trim() !== ''
+    ? payload.bot.trim()
+    : (alias?.bot || '')
+  let target = typeof payload?.target === 'string' && payload.target.trim() !== ''
+    ? payload.target.trim()
+    : (alias?.target || '')
   let botId = bot
   if (botId === '' && target.includes('/')) {
     const [head, ...rest] = target.split('/')
     botId = head
     target = rest.join('/')
   }
-  return { bot: botId === '' ? undefined : botId, target: target === '' ? undefined : target }
+  return {
+    bot: botId === '' ? undefined : botId,
+    target: target === '' ? undefined : target,
+    alias: aliasName || undefined,
+  }
 }
 
 /** Resolve the one delivery target the request asks for; without an explicit target only a unique one is used. */
@@ -168,6 +207,7 @@ export function apply(ctx, config = {}) {
   const read = () => ({
     path: fieldValue(config.path, DEFAULTS.path),
     secret: fieldValue(config.secret, DEFAULTS.secret),
+    aliases: normalizeAliases(fieldValue(config.aliases, DEFAULTS.aliases)),
     allowRemote: fieldValue(config.allowRemote, DEFAULTS.allowRemote),
     maxBodyBytes: fieldValue(config.maxBodyBytes, DEFAULTS.maxBodyBytes),
   })
@@ -179,11 +219,18 @@ export function apply(ctx, config = {}) {
 
   const base = initial.path.replace(/\/+$/, '')
   const usableSecret = settings => (typeof settings.secret === 'string' && settings.secret.length >= 16 ? settings.secret : '')
-  const authorize = (request) => {
+  const authorizeSend = (request) => {
     const secret = usableSecret(read())
     if (!secret) return 'anonymous'
     const provided = headerValue(request.headers, 'x-push-secret') ?? bearer(request.headers)
     return safeEqual(provided, secret) ? 'anonymous' : 'deny'
+  }
+  // /chats is read-only: allow secret holders (external scripts) or DSH-authenticated web users (UI).
+  const authorizeChats = (request) => {
+    const secret = usableSecret(read())
+    const provided = headerValue(request.headers, 'x-push-secret') ?? bearer(request.headers)
+    if (secret && safeEqual(provided, secret)) return 'anonymous'
+    return 'required'
   }
 
   const notConfigured = (response) => json(response, 503, {
@@ -232,7 +279,7 @@ export function apply(ctx, config = {}) {
 
     let target
     try {
-      target = await resolveDshImTarget(host, requestedTarget(payload))
+      target = await resolveDshImTarget(host, requestedTarget(payload, settings))
     } catch (error) {
       json(response, error.status ?? 409, {
         error: { code: error.code, message: error.message, candidates: error.candidates ?? [] },
@@ -287,6 +334,7 @@ export function apply(ctx, config = {}) {
     }
     json(response, 200, {
       bots: listed.bots,
+      aliases: normalizeAliases(settings.aliases),
       targets: listed.targets.map(target => ({
         botId: target.botId,
         channel: target.channel,
@@ -302,8 +350,8 @@ export function apply(ctx, config = {}) {
 
   return ctx.effect(() => {
     const disposers = [
-      ctx.webServer.register({ kind: 'exact', path: `${base}/send`, auth: authorize, handler: send }),
-      ctx.webServer.register({ kind: 'exact', path: `${base}/chats`, auth: authorize, handler: chats }),
+      ctx.webServer.register({ kind: 'exact', path: `${base}/send`, auth: authorizeSend, handler: send }),
+      ctx.webServer.register({ kind: 'exact', path: `${base}/chats`, auth: authorizeChats, handler: chats }),
     ]
     return () => {
       for (const dispose of disposers) dispose()

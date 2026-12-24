@@ -74,6 +74,10 @@ function response() {
   assert.equal(sendRoute.auth({ headers: { 'x-push-secret': 'wrong' } }), 'deny')
   assert.equal(sendRoute.auth({ headers: { authorization: `Bearer ${SECRET}` } }), 'anonymous')
   assert.equal(sendRoute.auth({ headers: {} }), 'deny')
+  const chatsRoute = routes.get('/api/dsh-im-push/chats')
+  assert.equal(chatsRoute.auth({ headers: { 'x-push-secret': SECRET } }), 'anonymous')
+  assert.equal(chatsRoute.auth({ headers: { 'x-push-secret': 'wrong' } }), 'required')
+  assert.equal(chatsRoute.auth({ headers: {} }), 'required')
 }
 
 // 2. successful send resolves the single target
@@ -241,6 +245,32 @@ function response() {
   await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hello' })), res)
   assert.equal(res.status, 503)
   assert.equal(res.body.error.code, 'not-configured')
+}
+
+// 14. alias resolves to a configured target
+{
+  const { routes, sent } = harness({
+    secret: SECRET,
+    aliases: [{ name: 'wechat-pf', bot: 'wx_test', target: 'p2p:test' }],
+  }, {
+    listTargets: async () => [
+      { targetId: 'p2p:test', kind: 'user', route: {} },
+      { targetId: 'p2p:other', kind: 'user', route: {} },
+    ],
+  })
+  const res = response()
+  await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hi', alias: 'wechat-pf' })), res)
+  assert.equal(res.status, 200)
+  assert.deepEqual(sent.at(-1), { botId: 'wx_test', targetId: 'p2p:test', text: 'hi' })
+
+  const missing = response()
+  await routes.get('/api/dsh-im-push/send').handler(request('POST', JSON.stringify({ text: 'hi', alias: 'nope' })), missing)
+  assert.equal(missing.status, 404)
+  assert.equal(missing.body.error.code, 'alias-not-found')
+
+  const chats = response()
+  await routes.get('/api/dsh-im-push/chats').handler(request('GET'), chats)
+  assert.deepEqual(chats.body.aliases, [{ name: 'wechat-pf', bot: 'wx_test', target: 'p2p:test' }])
 }
 
 console.log('smoke: all assertions passed')
