@@ -14,4 +14,4 @@ curl -X POST http://127.0.0.1:3179/api/dsh-im-push/send \
   -d '{"text":"构建完成","alias":"wechat-pf"}'
 ```
 
-配置项、别名管理、Docker 容器访问、安全边界与限制见 [docs/DETAIL.md](docs/DETAIL.md)。
+配置项、别名管理、安全边界与限制见 [docs/DETAIL.md](docs/DETAIL.md)。

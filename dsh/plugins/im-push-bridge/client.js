@@ -31,6 +31,10 @@ window.__ModuleLoader__.load({
       refresh: 'Refresh targets',
       refreshing: 'Refreshing…',
       saveAliases: 'Save aliases',
+      testSend: 'Test send',
+      testSending: 'Sending…',
+      testOk: 'Sent',
+      testFail: 'Failed',
       noTargets: 'No targets found. Make sure the IM bot has an active conversation, then refresh.',
       loadFailed: 'Failed to load targets',
     }
@@ -51,7 +55,7 @@ window.__ModuleLoader__.load({
       unavailable: '此配置在当前 Web 页面不可用。',
       readOnly: '配置文件只读。',
       aliases: '别名',
-      aliasesHint: '别名根据可用的 IM 目标自动生成；你只需要改别名名称，然后保存。发送时用 {"alias":"名字","text":"..."}。',
+      aliasesHint: '别名根据可用的 IM 目标自动生成；你只需要改别名名称，然后保存。发送时用 {"alias":"名字","text":"..."}。每行的测试按钮可发送一条默认测试消息。',
       aliasName: '别名（可修改）',
       aliasBot: 'botId',
       aliasTarget: 'targetId',
@@ -59,6 +63,10 @@ window.__ModuleLoader__.load({
       refresh: '刷新目标',
       refreshing: '刷新中…',
       saveAliases: '保存别名',
+      testSend: '测试发送',
+      testSending: '发送中…',
+      testOk: '已发送',
+      testFail: '发送失败',
       noTargets: '没有找到目标。请确认 IM 机器人已有可用会话，然后刷新。',
       loadFailed: '加载目标失败',
     }
@@ -112,10 +120,9 @@ window.__ModuleLoader__.load({
     }
 
     function defaultAlias(target, index) {
-      const channel = typeof target?.channel === 'string' ? target.channel : ''
       const tid = typeof target?.targetId === 'string' ? target.targetId : ''
       const suffix = tid.replace(/^tgt_/, '').slice(-6) || String(index + 1)
-      return channel ? `${channel}-${suffix}` : `target-${suffix}`
+      return `target-${suffix}`
     }
 
     function mergeRows(targets, saved) {
@@ -160,6 +167,7 @@ window.__ModuleLoader__.load({
       const [aliasNotice, setAliasNotice] = React.useState(null)
       const [aliasBusy, setAliasBusy] = React.useState(false)
       const [refreshing, setRefreshing] = React.useState(false)
+      const [testState, setTestState] = React.useState({})
 
       const revision = state?.revision
       const savedAliases = React.useMemo(() => normalizeAliases(state?.value?.aliases), [revision])
@@ -230,6 +238,31 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const testSend = async (aliasName) => {
+        setTestState(s => ({ ...s, [aliasName]: 'sending' }))
+        try {
+          const res = await fetch('/api/dsh-im-push/send', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'DSH push-bridge 测试消息 ✅', alias: aliasName }),
+          })
+          const body = await res.json().catch(() => ({}))
+          if (res.ok && body?.sent) {
+            setTestState(s => ({ ...s, [aliasName]: 'ok' }))
+          } else {
+            setTestState(s => ({ ...s, [aliasName]: 'fail' }))
+          }
+        } catch {
+          setTestState(s => ({ ...s, [aliasName]: 'fail' }))
+        }
+        setTimeout(() => setTestState(s => {
+          const next = { ...s }
+          delete next[aliasName]
+          return next
+        }), 3000)
+      }
+
       return h('div', { style: { display: 'grid', gap: 18, maxWidth: 920 } },
         h('p', { style: { margin: 0, fontSize: 13, opacity: 0.75 } }, t('hint')),
 
@@ -278,7 +311,7 @@ window.__ModuleLoader__.load({
                   h('div', {
                     style: {
                       display: 'grid',
-                      gridTemplateColumns: 'minmax(120px,0.9fr) minmax(180px,1.4fr) minmax(140px,0.9fr) minmax(160px,1.2fr)',
+                      gridTemplateColumns: 'minmax(120px,0.9fr) minmax(180px,1.4fr) minmax(140px,0.9fr) minmax(160px,1.2fr) auto',
                       gap: 8,
                       fontSize: 12,
                       opacity: 0.7,
@@ -289,12 +322,13 @@ window.__ModuleLoader__.load({
                     h('span', null, t('aliasBot')),
                     h('span', null, t('aliasTarget')),
                     h('span', null, t('aliasTargetName')),
+                    h('span', null, ''),
                   ),
                   ...rows.map((item, index) => h('div', {
                     key: `${item.bot}/${item.target}`,
                     style: {
                       display: 'grid',
-                      gridTemplateColumns: 'minmax(120px,0.9fr) minmax(180px,1.4fr) minmax(140px,0.9fr) minmax(160px,1.2fr)',
+                      gridTemplateColumns: 'minmax(120px,0.9fr) minmax(180px,1.4fr) minmax(140px,0.9fr) minmax(160px,1.2fr) auto',
                       gap: 8,
                       alignItems: 'center',
                     },
@@ -309,6 +343,17 @@ window.__ModuleLoader__.load({
                     h('input', { value: item.bot, readOnly: true, disabled: aliasDisabled, style: readonlyStyle }),
                     h('input', { value: item.target, readOnly: true, disabled: aliasDisabled, style: readonlyStyle }),
                     h('input', { value: item.targetName || item.channel || '', readOnly: true, disabled: aliasDisabled, style: readonlyStyle }),
+                    button({
+                      disabled: aliasDisabled,
+                      onClick: () => testSend(item.name.trim()),
+                      children: testState[item.name.trim()] === 'sending'
+                        ? t('testSending')
+                        : testState[item.name.trim()] === 'ok'
+                          ? t('testOk')
+                          : testState[item.name.trim()] === 'fail'
+                            ? t('testFail')
+                            : t('testSend'),
+                    }),
                   )),
                 ),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
